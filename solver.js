@@ -267,14 +267,29 @@ function solveLock(
     const diskCount =
         startState.length;
 
+    // Encode a state (positions 1..7) as a single base-7 integer. Each disk
+    // contributes one base-7 digit (pos - 1, range 0..6). This is exact for up
+    // to ~18 disks (7^18 < 2^53), far beyond any real lock, and replaces the
+    // old "4,4,7,..." string keys to cut allocations and HashMap costs.
+    function encode(state) {
+
+        let key = 0;
+
+        for (let i = diskCount - 1; i >= 0; i--) {
+            key = key * 7 + (state[i] - 1);
+        }
+
+        return key;
+    }
+
     const goal =
         Array(diskCount).fill(4);
 
     const goalKey =
-        goal.join(",");
+        encode(goal);
 
     const startKey =
-        startState.join(",");
+        encode(startState);
 
     if (
         startKey === goalKey
@@ -352,7 +367,7 @@ function solveLock(
             current.state;
 
         const stateKey =
-            state.join(",");
+            encode(state);
 
         if (
             current.g >
@@ -441,7 +456,7 @@ function solveLock(
                 }
 
                 const nextKey =
-                    next.join(",");
+                    encode(next);
 
                 const tentativeG =
                     current.g + 1;
