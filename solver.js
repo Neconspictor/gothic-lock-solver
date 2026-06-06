@@ -357,29 +357,213 @@ function solveLock(
         }
     }
 
-    // Heuristic toward an arbitrary target state. Two admissible, consistent
-    // lower bounds on the moves still needed are combined by taking the larger:
+    // --- Pattern databases -------------------------------------------------
+    //
+    // For 8+ disks the sum/per-disk bounds below are too loose: a heavily
+    // coupled lock has a deep optimal solution, so A* (even bidirectional)
+    // explores enough of the 7^n state space to exhaust memory.
+    //
+    // A pattern database fixes this. Pick a subset ("group") of disks and solve
+    // the lock considering only those disks — project every state onto the
+    // group and ignore what the other disks do, including whether a move would
+    // push an out-of-group disk out of range. A breadth-first sweep of that
+    // small abstract space (7^|group| states) records, for every projected
+    // configuration, the exact minimum number of moves to drive the group to
+    // its target. Because the abstraction only ever *removes* constraints, that
+    // count is a lower bound on the real distance, so it is an admissible,
+    // consistent heuristic (each real edge maps to an abstract edge of cost
+    // <= 1) — and a far tighter one, since it captures the full coupling
+    // *within* the group.
+    //
+    // We tile the disks with overlapping windows of up to GROUP_MAX disks so
+    // every disk lands in some group, then take the max of the per-group
+    // lookups: max of admissible/consistent heuristics is admissible and
+    // consistent. We cannot *add* the lookups because one move can advance
+    // several groups at once, which an additive database would double-count.
+    // The sum/per-disk bounds stay in the max too — they can still win when
+    // many disks must move independently across group boundaries.
+    //
+    // Forward search aims at the goal and backward search at the start, so each
+    // group gets two databases, one swept from each target.
+    const GROUP_MAX = 6;
+
+    const groups = [];
+
+    {
+        let windowStart = 0;
+
+        while (true) {
+
+            const end = Math.min(windowStart + GROUP_MAX, diskCount);
+            const begin = Math.max(0, end - GROUP_MAX);
+            const k = end - begin;
+
+            // Local base-7 place values for the k disks in this window.
+            const pow = new Float64Array(k);
+            pow[0] = 1;
+            for (let j = 1; j < k; j++) {
+                pow[j] = pow[j - 1] * 7;
+            }
+
+            // The projected move set: each disk-move restricted to this window,
+            // dropping moves that touch none of its disks (those are no-ops in
+            // the projection and could never change the abstract state).
+            const projMoves = [];
+
+            for (let d = 0; d < diskCount; d++) {
+
+                const delta = new Int8Array(k);
+                let touches = false;
+
+                for (let j = 0; j < k; j++) {
+                    const v = actions[d][begin + j];
+                    delta[j] = v;
+                    if (v !== 0) {
+                        touches = true;
+                    }
+                }
+
+                if (touches) {
+                    projMoves.push(delta);
+                }
+            }
+
+            groups.push({ begin, end, k, pow, projMoves, size: pow[k - 1] * 7 });
+
+            if (end === diskCount) {
+                break;
+            }
+
+            windowStart += GROUP_MAX;
+        }
+    }
+
+    // Breadth-first sweep of one group's abstract space outward from `sourcePos`
+    // (the group-local positions of the target). Returns an Int16Array indexed
+    // by the group's base-7 key holding the distance to the target, or -1 for
+    // states the sweep never reached. A real-reachable state always gets a
+    // finite value (the abstraction has at least every real edge); the -1
+    // fallback reads as "no bound" at lookup time, which stays admissible.
+    function buildPattern(group, sourcePos) {
+
+        const { k, pow, projMoves, size } = group;
+
+        const dist = new Int16Array(size).fill(-1);
+        const queue = new Int32Array(size);
+        const pos = new Int32Array(k);
+
+        let sourceKey = 0;
+        for (let j = 0; j < k; j++) {
+            sourceKey += (sourcePos[j] - 1) * pow[j];
+        }
+
+        dist[sourceKey] = 0;
+        queue[0] = sourceKey;
+
+        let head = 0;
+        let tail = 1;
+
+        while (head < tail) {
+
+            const cur = queue[head++];
+            const nextDist = dist[cur] + 1;
+
+            // Decode the current abstract state into group-local positions.
+            let key = cur;
+            for (let j = 0; j < k; j++) {
+                pos[j] = (key % 7) + 1;
+                key = Math.floor(key / 7);
+            }
+
+            for (let m = 0; m < projMoves.length; m++) {
+
+                const delta = projMoves[m];
+
+                for (let dir = -1; dir <= 1; dir += 2) {
+
+                    let nextKey = 0;
+                    let legal = true;
+
+                    for (let j = 0; j < k; j++) {
+                        const p = pos[j] + dir * delta[j];
+                        if (p < 1 || p > 7) {
+                            legal = false;
+                            break;
+                        }
+                        nextKey += (p - 1) * pow[j];
+                    }
+
+                    if (legal && dist[nextKey] === -1) {
+                        dist[nextKey] = nextDist;
+                        queue[tail++] = nextKey;
+                    }
+                }
+            }
+        }
+
+        return dist;
+    }
+
+    // Per-direction databases. Forward target = goal (all 4s); backward target
+    // = the start state. Group-local source positions are read off each.
+    const fwdPDB = [];
+    const bwdPDB = [];
+
+    for (const group of groups) {
+
+        const goalPos = new Int32Array(group.k).fill(4);
+        const startPos = new Int32Array(group.k);
+        for (let j = 0; j < group.k; j++) {
+            startPos[j] = startState[group.begin + j];
+        }
+
+        fwdPDB.push(buildPattern(group, goalPos));
+        bwdPDB.push(buildPattern(group, startPos));
+    }
+
+    // For the hot expansion loop: which groups each disk feeds, and with what
+    // base-7 place value, so a successor's per-group keys fold together in the
+    // same pass that builds its full key.
+    const diskGroups = [];     // diskGroups[i]    = Int32Array of group indices
+    const diskGroupPows = [];  // diskGroupPows[i] = Float64Array of place values
+
+    for (let i = 0; i < diskCount; i++) {
+
+        const gs = [];
+        const ps = [];
+
+        for (let g = 0; g < groups.length; g++) {
+            const group = groups[g];
+            if (i >= group.begin && i < group.end) {
+                gs.push(g);
+                ps.push(group.pow[i - group.begin]);
+            }
+        }
+
+        diskGroups.push(Int32Array.from(gs));
+        diskGroupPows.push(Float64Array.from(ps));
+    }
+
+    // Full admissible heuristic toward `target`, combining the two scalar bounds
+    // with every pattern-database lookup and taking their max:
     //
     //   sum-bound : ceil( total distance / maxMoveStrength ) — every edge cuts
     //               the total distance by at most maxMoveStrength, so this many
     //               moves are unavoidable. Tight when disks move independently.
-    //
     //   disk-bound: max over disks of ceil( |distance_i| / maxChange[i] ) — disk
     //               i alone needs this many moves since no move shifts it by
     //               more than maxChange[i], and all disks share one move stream.
-    //               Tight when a single strong move drags many disks at once
-    //               (a case where the sum-bound collapses toward 1).
+    //   pdb-bound : exact min moves to solve each group in isolation (above).
     //
-    // Neither dominates the other; their max dominates both. The max of two
-    // consistent heuristics is consistent, so A* optimality is preserved. The
-    // forward search aims at the goal, the backward search aims at the start,
-    // so the target differs per direction.
-    function heuristic(state, target) {
+    // `pdbs` selects the matching per-direction database set. Used for the two
+    // seed nodes; the hot loop below inlines the same computation as it folds
+    // each successor's keys.
+    function fullH(state, target, pdbs) {
 
         let sum = 0;
         let perDisk = 0;
 
-        for (let i = 0; i < state.length; i++) {
+        for (let i = 0; i < diskCount; i++) {
             const a = Math.abs(state[i] - target[i]);
             sum += a;
             const c = Math.ceil(a / maxChange[i]);
@@ -389,8 +573,24 @@ function solveLock(
         }
 
         const sumBound = Math.ceil(sum / maxMoveStrength);
+        let h = sumBound > perDisk ? sumBound : perDisk;
 
-        return sumBound > perDisk ? sumBound : perDisk;
+        for (let g = 0; g < groups.length; g++) {
+
+            const group = groups[g];
+
+            let key = 0;
+            for (let j = 0; j < group.k; j++) {
+                key += (state[group.begin + j] - 1) * group.pow[j];
+            }
+
+            const d = pdbs[g][key];
+            if (d > h) {
+                h = d;
+            }
+        }
+
+        return h;
     }
 
     // pow7[i] is 7^i. The neighbour loop folds each successor's base-7 key
@@ -438,10 +638,10 @@ function solveLock(
     const moveTaken = [new Map(), new Map()];
 
     gScore[FWD].set(startKey, 0);
-    open[FWD].push(heuristic(startState, goal), 0, startKey);
+    open[FWD].push(fullH(startState, goal, fwdPDB), 0, startKey);
 
     gScore[BWD].set(goalKey, 0);
-    open[BWD].push(heuristic(goal, startState), 0, goalKey);
+    open[BWD].push(fullH(goal, startState, bwdPDB), 0, goalKey);
 
     // Best meeting found so far: M is its total path length, meetKey the node
     // where the two searches join. M doubles as the optimal-cost upper bound
@@ -451,6 +651,10 @@ function solveLock(
 
     // Reused scratch buffer for the current state; decoded once per expansion.
     const state = new Array(diskCount);
+
+    // Reused per-edge accumulator for each group's base-7 key.
+    const numGroups = groups.length;
+    const gk = new Float64Array(numGroups);
 
     let expanded = 0;
 
@@ -483,6 +687,7 @@ function solveLock(
         const thisMove = moveTaken[dir];
         const otherG = gScore[other];
         const tgt = target[dir];
+        const pdbs = dir === FWD ? fwdPDB : bwdPDB;
 
         const stateKey = thisOpen.pop();
         const g = thisOpen.poppedG;
@@ -525,6 +730,10 @@ function solveLock(
                 let perDisk = 0;
                 let legal = true;
 
+                for (let gi = 0; gi < numGroups; gi++) {
+                    gk[gi] = 0;
+                }
+
                 for (let i = 0; i < diskCount; i++) {
 
                     const pos = state[i] + direction * vec[i];
@@ -543,6 +752,13 @@ function solveLock(
                     if (c > perDisk) {
                         perDisk = c;
                     }
+
+                    // Fold this disk into every group key it contributes to.
+                    const dg = diskGroups[i];
+                    const dp = diskGroupPows[i];
+                    for (let t = 0; t < dg.length; t++) {
+                        gk[dg[t]] += (pos - 1) * dp[t];
+                    }
                 }
 
                 if (!legal) {
@@ -556,7 +772,14 @@ function solveLock(
                     thisMove.set(nextKey, encodeMove(disk, direction));
 
                     const sumBound = Math.ceil(dist / maxMoveStrength);
-                    const h = sumBound > perDisk ? sumBound : perDisk;
+                    let h = sumBound > perDisk ? sumBound : perDisk;
+
+                    for (let g = 0; g < numGroups; g++) {
+                        const d = pdbs[g][gk[g]];
+                        if (d > h) {
+                            h = d;
+                        }
+                    }
 
                     thisOpen.push(tentativeG + h, tentativeG, nextKey);
 
