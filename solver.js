@@ -341,22 +341,56 @@ function solveLock(
             );
     }
 
-    // Heuristic toward an arbitrary target state: the total positional distance
-    // divided by the strongest single move is an admissible (and, since every
-    // edge changes that distance by at most maxMoveStrength, consistent) lower
-    // bound on the moves still needed. The forward search aims at the goal, the
-    // backward search aims at the start, so the target differs per direction.
+    // maxChange[i] is the largest absolute shift any single move can apply to
+    // disk i (the max |actions[d][i]| over all moves d). The self-coupling on
+    // every disk guarantees this is >= 1, so it is always a safe divisor. It is
+    // the per-disk analogue of maxMoveStrength: where that bounds how fast the
+    // *total* distance can shrink, this bounds how fast *one* disk can move.
+    const maxChange = new Int32Array(diskCount);
+
+    for (const vec of actions) {
+        for (let i = 0; i < diskCount; i++) {
+            const a = Math.abs(vec[i]);
+            if (a > maxChange[i]) {
+                maxChange[i] = a;
+            }
+        }
+    }
+
+    // Heuristic toward an arbitrary target state. Two admissible, consistent
+    // lower bounds on the moves still needed are combined by taking the larger:
+    //
+    //   sum-bound : ceil( total distance / maxMoveStrength ) — every edge cuts
+    //               the total distance by at most maxMoveStrength, so this many
+    //               moves are unavoidable. Tight when disks move independently.
+    //
+    //   disk-bound: max over disks of ceil( |distance_i| / maxChange[i] ) — disk
+    //               i alone needs this many moves since no move shifts it by
+    //               more than maxChange[i], and all disks share one move stream.
+    //               Tight when a single strong move drags many disks at once
+    //               (a case where the sum-bound collapses toward 1).
+    //
+    // Neither dominates the other; their max dominates both. The max of two
+    // consistent heuristics is consistent, so A* optimality is preserved. The
+    // forward search aims at the goal, the backward search aims at the start,
+    // so the target differs per direction.
     function heuristic(state, target) {
 
-        let d = 0;
+        let sum = 0;
+        let perDisk = 0;
 
         for (let i = 0; i < state.length; i++) {
-            d += Math.abs(state[i] - target[i]);
+            const a = Math.abs(state[i] - target[i]);
+            sum += a;
+            const c = Math.ceil(a / maxChange[i]);
+            if (c > perDisk) {
+                perDisk = c;
+            }
         }
 
-        return Math.ceil(
-            d / maxMoveStrength
-        );
+        const sumBound = Math.ceil(sum / maxMoveStrength);
+
+        return sumBound > perDisk ? sumBound : perDisk;
     }
 
     // pow7[i] is 7^i. The neighbour loop folds each successor's base-7 key
@@ -488,6 +522,7 @@ function solveLock(
                 // leaves the legal 1..7 range.
                 let nextKey = 0;
                 let dist = 0;
+                let perDisk = 0;
                 let legal = true;
 
                 for (let i = 0; i < diskCount; i++) {
@@ -500,7 +535,14 @@ function solveLock(
                     }
 
                     nextKey += (pos - 1) * pow7[i];
-                    dist += Math.abs(pos - tgt[i]);
+
+                    const a = Math.abs(pos - tgt[i]);
+                    dist += a;
+
+                    const c = Math.ceil(a / maxChange[i]);
+                    if (c > perDisk) {
+                        perDisk = c;
+                    }
                 }
 
                 if (!legal) {
@@ -513,7 +555,8 @@ function solveLock(
                     thisParent.set(nextKey, stateKey);
                     thisMove.set(nextKey, encodeMove(disk, direction));
 
-                    const h = Math.ceil(dist / maxMoveStrength);
+                    const sumBound = Math.ceil(dist / maxMoveStrength);
+                    const h = sumBound > perDisk ? sumBound : perDisk;
 
                     thisOpen.push(tentativeG + h, tentativeG, nextKey);
 
