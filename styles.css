@@ -1,30 +1,379 @@
 body {
     font-family: Arial, sans-serif;
-    max-width: 1200px;
+    max-width: 760px;
     margin: 20px auto;
     padding: 0 20px;
+    color: #1b1b1b;
 }
 
-textarea {
-    width: 100%;
-    height: 350px;
+p {
+    line-height: 1.5;
+}
+
+kbd {
     font-family: Consolas, monospace;
-    font-size: 14px;
+    font-size: 0.85em;
+    background: #eee;
+    border: 1px solid #ccc;
+    border-bottom-width: 2px;
+    border-radius: 3px;
+    padding: 1px 5px;
+}
+
+.muted {
+    color: #666;
+    font-size: 13px;
 }
 
 button {
-    padding: 10px 20px;
-    margin-top: 10px;
+    padding: 8px 16px;
     cursor: pointer;
+    border: 1px solid #b9b9b9;
+    border-radius: 5px;
+    background: #f4f4f4;
+    font-size: 14px;
+}
+
+button:hover:not(:disabled) {
+    background: #e9e9e9;
 }
 
 button:disabled {
     cursor: default;
-    opacity: 0.5;
+    opacity: 0.45;
 }
 
-#cancelButton {
-    margin-left: 10px;
+/* --- Mode switch ---------------------------------------------------------- */
+
+#modeBar {
+    display: inline-flex;
+    margin: 10px 0 16px;
+    border: 1px solid #b9b9b9;
+    border-radius: 7px;
+    overflow: hidden;
+}
+
+.mode-tab {
+    border: 0;
+    border-radius: 0;
+    background: #f4f4f4;
+    padding: 9px 22px;
+}
+
+.mode-tab + .mode-tab {
+    border-left: 1px solid #b9b9b9;
+}
+
+.mode-tab.active {
+    background: #3b3f4a;
+    color: #fff;
+}
+
+/* Override the generic light button:hover so the active (dark) tab keeps its
+   white text readable, and inactive tabs darken just slightly. */
+.mode-tab:hover:not(:disabled)        { background: #e6e6e6; }
+.mode-tab.active:hover:not(:disabled) { background: #2f323b; }
+
+/* --- Toolbar -------------------------------------------------------------- */
+
+#toolbar {
+    margin-bottom: 10px;
+}
+
+.tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.tools[hidden] {
+    display: none;
+}
+
+/* Add / remove disk now sits below the board, so give it room from the disks. */
+.setup-tools {
+    margin-top: 12px;
+}
+
+#boardHint {
+    margin-bottom: 12px;
+    min-height: 16px;
+}
+
+/* --- The lock board ------------------------------------------------------- */
+
+/* A dark metal faceplate evoking the in-game chest lock. Each disk is a rod
+   with a sliding bead; a glowing centre line marks the goal (position 4).
+   column-reverse stacks disk 1 at the bottom — the plate the player faces
+   first in-game — with higher-numbered disks rising above it. */
+#board {
+    display: flex;
+    flex-direction: column-reverse;
+    background: linear-gradient(160deg, #3a3d44, #23252b);
+    border: 1px solid #15161a;
+    border-radius: 10px;
+    padding: 18px 16px;
+    box-shadow: inset 0 1px 0 #5a5e68, 0 2px 6px rgba(0, 0, 0, 0.35);
+}
+
+.rod {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 5px 0;
+}
+
+.rod .turn {
+    flex: 0 0 auto;
+    width: 34px;
+    padding: 6px 0;
+    background: #d9d4c4;
+    border-color: #8a8470;
+    font-weight: bold;
+    color: #2a2a2a;
+}
+
+.rod .turn:hover:not(:disabled) {
+    background: #cfc9b6;
+}
+
+/* Fixed disk-number label in the left gutter, so the player always knows which
+   disk a row is (the strip now shows positions, not the disk id). */
+.disk-id {
+    flex: 0 0 auto;
+    width: 18px;
+    text-align: center;
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    font-weight: bold;
+    color: #cdd2da;
+}
+
+/* The window the disk slides behind; clips the strip at the rail edges. */
+.track {
+    position: relative;
+    flex: 1 1 auto;
+    height: 34px;
+    margin: 0 8px;
+    background: linear-gradient(#15161a, #24262c);
+    border-radius: 6px;
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+    overflow: hidden;
+    cursor: pointer;
+}
+
+/* The sliding disk: a strip of the 7 position numbers. JS sets translateX so
+   the current position lands under the centre bolt; the transition animates the
+   slide. Faint vertical grooves evoke the in-game metal disk. */
+.disk {
+    position: absolute;
+    inset: 0;
+    transition: transform 0.22s ease;
+    background-image: repeating-linear-gradient(
+        90deg,
+        rgba(255, 255, 255, 0.05) 0 1px,
+        transparent 1px 9px
+    );
+}
+
+/* Used to snap the board to a position with no slide (e.g. jumping to the start
+   of a clicked step before playing its moves). */
+#board.no-anim .disk {
+    transition: none;
+}
+
+.num {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 22px;
+    height: 22px;
+    line-height: 22px;
+    text-align: center;
+    border-radius: 4px;
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    color: #8f95a0;
+}
+
+/* The number currently under the bolt — the disk's reading. */
+.num.current {
+    color: #3a2a10;
+    font-weight: bold;
+    background: radial-gradient(circle at 35% 30%, #f0d489, #b8893b 70%, #8a6326);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+}
+
+/* Reading 4 — the disk is open. */
+.num.home {
+    background: radial-gradient(circle at 35% 30%, #c6f0a0, #5fb24a 70%, #3f8a30);
+    color: #16330e;
+}
+
+/* The fixed centre bolt every disk's number must line up under. */
+.bolt {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    left: 50%;
+    width: 0;
+    margin-left: -1px;
+    border-left: 2px solid rgba(120, 200, 120, 0.7);
+    box-shadow: 0 0 6px rgba(120, 200, 120, 0.5);
+    pointer-events: none;
+}
+
+/* A disk that currently reads 4. */
+.track.open {
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6),
+                inset 0 0 0 1px rgba(95, 178, 74, 0.55);
+}
+
+/* The currently selected rod: the disk picked in set-up/play, and the disk the
+   current solve-optimal step moves. */
+.rod.selected .track {
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6),
+                0 0 0 2px rgba(120, 170, 230, 0.85);
+}
+
+.track.flash {
+    animation: trackFlash 0.4s ease 3;
+}
+
+@keyframes trackFlash {
+    50% {
+        box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6),
+                    0 0 0 3px rgba(230, 200, 90, 0.95);
+    }
+}
+
+/* The key a hint points at blinks the same yellow as its track. */
+.turn.flash {
+    animation: keyFlash 0.4s ease 3;
+}
+
+@keyframes keyFlash {
+    50% {
+        background: #e6c85a;
+        border-color: #b59a2e;
+        box-shadow: 0 0 0 3px rgba(230, 200, 90, 0.95);
+    }
+}
+
+.rod .remove {
+    flex: 0 0 auto;
+    width: 28px;
+    padding: 4px 0;
+    background: #4a4d55;
+    border-color: #2a2c31;
+    color: #ddd;
+}
+
+/* Coupling state chips. The same control appears twice — once per non-driver
+   rod (.coupling) and once in the link panel (.link-target) — so they share a
+   single look: a dark chip whose colour encodes none / same / opposite. */
+.rod .coupling,
+.link-target {
+    text-align: center;
+    font-size: 12px;
+    border: 1px solid #2a2c31;
+    border-radius: 5px;
+    cursor: pointer;
+    user-select: none;
+    background: #4a4d55;
+    color: #ddd;
+}
+
+.rod .coupling {
+    flex: 0 0 auto;
+    width: 96px;
+}
+
+.rod .coupling.same, .link-target.same { background: #3f6a3a; color: #eafae6; }
+.rod .coupling.opp,  .link-target.opp  { background: #6a3f3f; color: #fae6e6; }
+
+/* Keep the chips dark on hover — the generic button:hover lightens the
+   background and would wash out their light text (especially "no link"). */
+.rod .coupling:hover:not(:disabled),
+.link-target:hover                       { background: #5a5d66; }
+.rod .coupling.same:hover:not(:disabled),
+.link-target.same:hover                  { background: #4a7a44; }
+.rod .coupling.opp:hover:not(:disabled),
+.link-target.opp:hover                   { background: #7a4a4a; }
+
+.rod .driver-tag {
+    flex: 0 0 auto;
+    width: 96px;
+    text-align: center;
+    font-size: 12px;
+    color: #f0d489;
+    font-weight: bold;
+}
+
+/* --- Link panel ----------------------------------------------------------- */
+
+#linkPanel {
+    border: 1px solid #ccc;
+    border-radius: 8px;
+    padding: 12px 16px;
+    margin: 14px 0;
+    background: #fafafa;
+}
+
+#linkPanel[hidden] {
+    display: none;
+}
+
+.link-driver {
+    margin: 8px 0;
+}
+
+#linkDriver {
+    font-size: 14px;
+    padding: 3px 6px;
+}
+
+#linkTargets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 10px 0;
+}
+
+/* Appearance is shared with .coupling above; only the panel-specific padding
+   differs (the link-panel chips carry a longer "disk N · …" label). */
+.link-target {
+    padding: 6px 10px;
+}
+
+/* --- Solved banner -------------------------------------------------------- */
+
+#solvedBanner {
+    margin: 14px 0;
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: #e3f5dd;
+    border: 1px solid #7bbd6a;
+    color: #2f6a22;
+    font-weight: bold;
+}
+
+#solvedBanner[hidden] {
+    display: none;
+}
+
+/* --- Actions, progress, playback ----------------------------------------- */
+
+#actionBar {
+    display: flex;
+    gap: 10px;
+}
+
+/* Only the Cancel button lives here now, shown while solving — reserve the
+   spacing for when it's actually visible so an empty bar leaves no gap. */
+#actionBar:has(> :not([hidden])) {
+    margin-top: 16px;
 }
 
 #progress {
@@ -75,10 +424,6 @@ button:disabled {
     display: none;
 }
 
-#stepNav button {
-    margin-top: 0;
-}
-
 #stepStatus {
     font-family: Consolas, monospace;
     font-size: 13px;
@@ -87,13 +432,13 @@ button:disabled {
 
 #output {
     margin-top: 20px;
-    /* pre-wrap so plain-text messages (errors, "not solvable") still wrap;
-       step lines opt back into non-wrapping "pre" to keep column alignment. */
     white-space: pre-wrap;
     font-family: Consolas, monospace;
-    border: 1px solid #ccc;
-    padding: 15px;
-    min-height: 200px;
+    font-size: 14px;
+}
+
+#output:empty {
+    display: none;
 }
 
 .result-header {
@@ -105,6 +450,7 @@ button:disabled {
     padding: 2px 6px;
     border-left: 3px solid transparent;
     white-space: pre;
+    cursor: pointer;
 }
 
 .step.current {
@@ -112,6 +458,40 @@ button:disabled {
     border-left-color: #e6a700;
 }
 
+.start-step {
+    color: #666;
+    font-style: italic;
+    margin-bottom: 4px;
+}
+
 .error {
-    color: red;
+    color: #b00;
+}
+
+/* --- Advanced ------------------------------------------------------------- */
+
+#advanced {
+    margin-top: 24px;
+    border-top: 1px solid #ddd;
+    padding-top: 12px;
+}
+
+#advanced summary {
+    cursor: pointer;
+    font-weight: bold;
+}
+
+#advanced textarea {
+    width: 100%;
+    height: 220px;
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    box-sizing: border-box;
+}
+
+.advanced-actions {
+    margin-top: 8px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
 }

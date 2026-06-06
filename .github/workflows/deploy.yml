@@ -1,0 +1,50 @@
+name: Deploy to GitHub Pages
+
+# Publishes the self-contained bundle (dist/lock-solver.html) as the site's
+# index.html. Because everything — styles, app, worker — is inlined into one
+# file, a stale browser cache can only ever serve an old-but-consistent page;
+# it can never pair a fresh index.html with an outdated app.js.
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+# Permissions the deploy-pages action needs.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Let a newer push supersede an in-flight deploy.
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Zero-dependency bundler — no npm install needed. Writes dist/index.html.
+      - name: Build self-contained bundle
+        run: node build.js
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

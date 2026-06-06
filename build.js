@@ -15,7 +15,7 @@ const path = require("path");
 
 const root = __dirname;
 const distDir = path.join(root, "dist");
-const outFile = path.join(distDir, "lock-solver.html");
+const outFile = path.join(distDir, "index.html");
 
 function read(name) {
     return fs.readFileSync(path.join(root, name), "utf8");
