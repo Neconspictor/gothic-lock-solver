@@ -282,7 +282,154 @@ class PriorityQueue {
     }
 }
 
+// Split the lock into independent subproblems, solve each, and stitch the
+// move lists back together.
+//
+// A move on disk d only ever changes the disks d touches — its self-coupling
+// plus its declared couplings; it can never shift a disk outside that set. So
+// if we partition the disks into connected components (two disks joined
+// whenever some single move touches both), no move ever spans two components,
+// and each component's disks can only be driven by that component's own moves.
+// The components are therefore fully independent: solve each to all-4s on its
+// own and concatenate the results. This stays optimal, because no move can
+// make progress in two components at once, so the optimal cost of the whole
+// lock is exactly the sum of the per-component optimal costs.
+//
+// This is what lets an uncoupled disk (or any lightly-coupled cluster) drop
+// out of the big joint search rather than multiplying its 7^n state space by
+// another factor of 7 for every independent disk.
 function solveLock(
+    startState,
+    actions,
+    onProgress
+) {
+
+    const diskCount = startState.length;
+
+    // Union-find over disks: union all disks each single move touches.
+    const parent = new Int32Array(diskCount);
+    for (let i = 0; i < diskCount; i++) {
+        parent[i] = i;
+    }
+
+    function find(x) {
+        while (parent[x] !== x) {
+            parent[x] = parent[parent[x]];   // path halving
+            x = parent[x];
+        }
+        return x;
+    }
+
+    for (let d = 0; d < diskCount; d++) {
+
+        const vec = actions[d];
+        let first = -1;
+
+        for (let i = 0; i < diskCount; i++) {
+
+            if (vec[i] === 0) {
+                continue;
+            }
+
+            if (first === -1) {
+                first = i;
+            }
+            else {
+                const ra = find(first);
+                const rb = find(i);
+                if (ra !== rb) {
+                    parent[ra] = rb;
+                }
+            }
+        }
+    }
+
+    // Bucket disks by component root, each bucket in ascending disk order.
+    const components = new Map();
+
+    for (let i = 0; i < diskCount; i++) {
+
+        const root = find(i);
+
+        let bucket = components.get(root);
+        if (!bucket) {
+            bucket = [];
+            components.set(root, bucket);
+        }
+        bucket.push(i);
+    }
+
+    // One component → nothing to decompose; run the core search directly so
+    // the common case keeps its exact behaviour and progress reporting.
+    if (components.size === 1) {
+        return searchComponent(startState, actions, onProgress);
+    }
+
+    const moves = [];
+    let expanded = 0;
+
+    for (const disks of components.values()) {
+
+        const k = disks.length;
+
+        // Project the start state and the component's own moves onto its disks,
+        // re-indexed 0..k-1. A move is "owned" by the component containing its
+        // disk, and all the disks it touches are in that same component, so the
+        // projection captures every non-zero entry of that move.
+        const subStart = new Array(k);
+        for (let j = 0; j < k; j++) {
+            subStart[j] = startState[disks[j]];
+        }
+
+        const subActions = [];
+        for (let j = 0; j < k; j++) {
+
+            const vec = actions[disks[j]];
+            const subVec = new Array(k);
+
+            for (let t = 0; t < k; t++) {
+                subVec[t] = vec[disks[t]];
+            }
+
+            subActions.push(subVec);
+        }
+
+        // Offset progress by what earlier components already expanded so the
+        // UI sees a single monotonic count across the whole run.
+        const base = expanded;
+
+        const sub = searchComponent(
+            subStart,
+            subActions,
+            onProgress
+                ? (exp, frontier) => onProgress(base + exp, frontier)
+                : undefined
+        );
+
+        // A component with no solution means the whole lock is unsolvable.
+        if (sub === null) {
+            return null;
+        }
+
+        // Map sub-disk indices back to the original 1-based disk numbers.
+        for (const m of sub.moves) {
+            moves.push({
+                disk: disks[m.disk - 1] + 1,
+                direction: m.direction
+            });
+        }
+
+        expanded += sub.expanded;
+    }
+
+    return { moves, expanded };
+}
+
+// Core single-subproblem search: bidirectional A* over the full joint state
+// space of the disks it is handed. solveLock (above) splits a lock into
+// independent components and calls this once per component, so by the time we
+// get here every disk is genuinely coupled to the rest of the group.
+function searchComponent(
     startState,
     actions,
     onProgress

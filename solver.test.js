@@ -122,6 +122,47 @@ test("solveLock solves a minimal single-disk lock", () => {
     assert.deepEqual(final, [GOAL_POSITION]);
 });
 
+test("independent disks are decomposed instead of blowing up the search", () => {
+
+    // The coupled cluster {1..5} from lock.txt plus five disks (6..10) with no
+    // couplings at all. The uncoupled disks must not multiply the joint search
+    // space: decomposition solves them as trivial single-disk subproblems.
+    const text = `
+        1:4
+        2:4
+        3:7
+        4:7
+        5:7
+        6:2
+        7:1
+        8:6
+        9:3
+        10:1
+
+        1 -> 2-,3-,5-
+        2 -> 1-
+        3 -> 2-
+        4 -> 1+,2+,3+
+        5 -> 2-,3+
+    `;
+
+    const { startState, actions } = parseInput(text);
+
+    const result = solveLock(startState, actions);
+
+    assert.ok(result, "solver returned no solution");
+
+    // Replaying must reach all-4s while staying in range — the real check that
+    // the per-component moves were mapped back to the right disks.
+    const final = replay(startState, result.moves, actions);
+    assert.deepEqual(final, Array(startState.length).fill(GOAL_POSITION));
+
+    // The cluster {1..5} is the same subproblem as lock.txt (30 moves). The
+    // five lone disks add |pos-4| self-moves each: |2-4|+|1-4|+|6-4|+|3-4|+|1-4|
+    // = 2+3+2+1+3 = 11. Optimal total = 41.
+    assert.equal(result.moves.length, 41);
+});
+
 test("integer-encoded keys do not collide across distinct states", () => {
 
     // Regression guard for the base-7 encoding: two different reachable states
