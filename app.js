@@ -88,13 +88,74 @@ function renderResult(result) {
         result.moves.length +
         " moves)\n\n";
 
-    result.moves.forEach((move, index) => {
+    // Collapse a run of consecutive moves on the same disk in the same
+    // direction into a single line with a count, so the user reads
+    // "Disk 5: right (D) (3x)" instead of three identical lines.
+    const steps = [];
+
+    result.moves.forEach((move) => {
+
+        const last = steps[steps.length - 1];
+
+        if (
+            last &&
+            last.disk === move.disk &&
+            last.direction === move.direction
+        ) {
+            last.count += 1;
+        } else {
+            steps.push({
+                disk: move.disk,
+                direction: move.direction,
+                count: 1
+            });
+        }
+    });
+
+    // Number each line by the original move positions it covers, so a
+    // collapsed run reads as a range ("2. - 4.") rather than a single index.
+    let moveNumber = 1;
+
+    steps.forEach((step) => {
+
+        const start = moveNumber;
+        const end = moveNumber + step.count - 1;
+
+        step.label =
+            (step.count > 1 ? start + ". - " + end + "." : start + ".");
+
+        moveNumber = end + 1;
+    });
+
+    // Pad the move-number labels, disk numbers, and direction words to
+    // common widths so the "Disk", direction, and "(A)/(D)" columns all line
+    // up across every row (requires the output font to be monospace).
+    const labelWidth = steps.reduce(
+        (max, step) => Math.max(max, step.label.length),
+        0
+    );
+
+    const diskWidth = steps.reduce(
+        (max, step) => Math.max(max, String(step.disk).length),
+        0
+    );
+
+    const wordWidth = Math.max("left".length, "right".length);
+
+    steps.forEach((step) => {
+
+        const word = step.direction > 0 ? "left" : "right";
+        const letter = step.direction > 0 ? "(A)" : "(D)";
 
         text +=
-            (index + 1) +
-            ". Disk " +
-            move.disk +
-            (move.direction > 0 ? "+" : "-") +
+            step.label.padEnd(labelWidth) +
+            " Disk " +
+            String(step.disk).padStart(diskWidth) +
+            ": " +
+            word.padEnd(wordWidth) +
+            " " +
+            letter +
+            (step.count > 1 ? " (" + step.count + "x)" : "") +
             "\n";
     });
 
