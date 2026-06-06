@@ -11,54 +11,65 @@
 <h1>Lock Solver</h1>
 
 <p>
-This tool solves the sliding-disk locks found in the
-<strong>Gothic remake</strong>, where each disk is slid left or right
-(A/D) and moving one disk can drag others with it. Enter the lock's
-current disk positions and how the disks are coupled, and it computes
-the shortest sequence of moves that lines them up and opens it.
+This tool solves &mdash; and lets you play &mdash; the sliding-disk chest
+locks from the <strong>Gothic remake</strong>. Each disk slides left/right
+(<kbd>A</kbd>/<kbd>D</kbd>) behind a fixed centre bolt, and turning one disk
+can drag others with it. Line every disk up so it reads <strong>4</strong>
+under the bolt to open it.
 </p>
 
+<!-- Mode switch: set up the lock you see in-game, then play it / solve it. -->
+<div id="modeBar" role="tablist">
+<button id="setupTab" class="mode-tab active">Set&nbsp;up</button>
+<button id="solveTab" class="mode-tab">Solve&nbsp;optimally</button>
+<button id="playTab" class="mode-tab">Play</button>
+</div>
+
+<!-- Toolbar contents change with the mode (toggled from app.js). -->
+<div id="toolbar">
+
+<div class="tools play-tools" hidden>
+<button id="hintButton">Hint</button>
+<button id="resetPlayButton">Reset</button>
+<span id="moveCounter" class="muted"></span>
+</div>
+
+</div>
+
+<!-- Hint shown under the toolbar; content depends on the active mode. -->
+<div id="boardHint" class="muted"></div>
+
+<!-- The lock board itself is rendered into here by app.js. -->
+<div id="board"></div>
+
+<!-- Add / remove disks sit under the board, next to the disks they change. -->
+<div class="tools setup-tools">
+<button id="addDiskButton">+ Add disk</button>
+<button id="removeDiskButton">&minus; Remove disk</button>
+<span id="diskCount" class="muted"></span>
+</div>
+
+<!-- Link editor: shown whenever set-up mode is active. -->
+<div id="linkPanel" hidden>
 <p>
-Paste your lock definition below.
-Lines starting with <code>#</code> or <code>//</code> are treated as comments.
+Pick the disk you turn, then mark how each <em>other</em> disk reacts when you
+turn it &mdash; the <strong>same way</strong> or the <strong>opposite</strong>
+way. The direction holds whichever way you turn the disk.
 </p>
+<div class="link-driver">
+Turning disk
+<select id="linkDriver"></select>
+also moves:
+</div>
+<div id="linkTargets"></div>
+</div>
 
-<textarea id="input">
-# Example
+<!-- Solved! banner for play mode. -->
+<div id="solvedBanner" hidden></div>
 
-# Disk positions, written as "<disk>:<position>".
-# Each position is 1-7. The puzzle is solved when every disk reads 4.
-# You can add as many disks as you like - just keep numbering them.
-# Warning: each extra disk or coupling enlarges the search space, so
-# solving time and memory grow quickly with bigger locks.
-# Not tested in depth, but up to 10 disks should be fine.
-1:4
-2:4
-3:7
-4:7
-5:7
-
-# Couplings, written as "<disk> -> <linked><+/->, <linked><+/->, ...".
-# Turning a disk one step forward (A) also drags the listed disks along:
-#   <disk>+  the linked disk moves one step forward  (same way as A)
-#   <disk>-  the linked disk moves one step backward (the way D turns)
-# A disk always advances itself, so that self-move is not written here -
-# only the side effects on other disks are listed.
-# Turning the same disk backward (D) applies every coupling in reverse.
-#
-# Example: "1 -> 2-,3-,5-" means turning disk 1 forward also moves
-# disks 2, 3 and 5 one step backward each.
-1 -> 2-,3-,5-
-2 -> 1-
-3 -> 2-
-4 -> 1+,2+,3+
-5 -> 2-,3+
-</textarea>
-
-<br>
-
-<button id="solveButton">Solve</button>
-<button id="cancelButton" disabled>Cancel</button>
+<div id="actionBar">
+<button id="cancelButton" hidden>Cancel</button>
+</div>
 
 <div id="progress"></div>
 <div id="progressBar"></div>
@@ -71,6 +82,31 @@ Lines starting with <code>#</code> or <code>//</code> are treated as comments.
 </div>
 
 <div id="output"></div>
+
+<!-- Raw text definition, kept in sync with the board, for power users. -->
+<details id="advanced">
+<summary>Advanced: edit / paste raw definition</summary>
+
+<p>
+The board is the easy way in; this is the same lock as plain text.
+Lines starting with <code>#</code> or <code>//</code> are comments.
+</p>
+<p>
+<strong>Positions</strong> are <code>&lt;disk&gt;:&lt;position&gt;</code>,
+each position 1&ndash;7; the lock opens when every disk reads 4.
+<strong>Couplings</strong> are
+<code>&lt;disk&gt; -&gt; &lt;linked&gt;&lt;+/&minus;&gt;, &hellip;</code>:
+turning a disk forward (<kbd>A</kbd>) drags each listed disk one step the same
+way (<code>+</code>) or the opposite way (<code>&minus;</code>). A disk always
+advances itself, so that is implied, not written.
+</p>
+
+<textarea id="input" spellcheck="false"></textarea>
+<div class="advanced-actions">
+<button id="applyTextButton">Apply text to board</button>
+<span id="applyStatus" class="muted"></span>
+</div>
+</details>
 
 <script src="app.js"></script>
 
