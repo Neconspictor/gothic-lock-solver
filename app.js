@@ -159,9 +159,10 @@ function renderResult(result) {
             "\n";
     });
 
-    text +=
-        "\nExpanded states: " +
-        formatNumber(result.expanded);
+    // Diagnostic search-cost metric, hidden from the player-facing output.
+    // text +=
+    //     "\nExpanded states: " +
+    //     formatNumber(result.expanded);
 
     output.textContent = text;
 }
