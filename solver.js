@@ -143,118 +143,133 @@ function parseInput(text) {
     };
 }
 
+// A binary min-heap specialised for the A* search below. Instead of boxing each
+// frontier entry in a { f, g, state } object, it keeps three parallel numeric
+// arrays, so a push is a handful of number writes with no allocation and the
+// whole frontier lives in flat, cache-friendly typed-array memory:
+//
+//   _f   : Int32Array    priority (g + heuristic); the heap is ordered by this
+//   _g   : Int32Array    cost-so-far, carried so pop can do its stale check
+//                        without having to decode the state
+//   _key : Float64Array  base-7 encoded state (can exceed 32 bits, so a float)
+//
+// pop() returns the state key and leaves the matching g in `poppedG`, so a pop
+// also allocates nothing. The arrays grow by doubling when full.
 class PriorityQueue {
 
-    constructor() {
-        this.heap = [];
-    }
-
-    push(item) {
-
-        this.heap.push(item);
-
-        let i =
-            this.heap.length - 1;
-
-        while (i > 0) {
-
-            const p =
-                Math.floor((i - 1) / 2);
-
-            if (
-                this.heap[p].f <=
-                this.heap[i].f
-            ) {
-                break;
-            }
-
-            [
-                this.heap[p],
-                this.heap[i]
-            ] =
-            [
-                this.heap[i],
-                this.heap[p]
-            ];
-
-            i = p;
-        }
-    }
-
-    pop() {
-
-        if (
-            this.heap.length === 0
-        ) {
-            return null;
-        }
-
-        const result =
-            this.heap[0];
-
-        const end =
-            this.heap.pop();
-
-        if (
-            this.heap.length > 0
-        ) {
-
-            this.heap[0] = end;
-
-            let i = 0;
-
-            while (true) {
-
-                let smallest = i;
-
-                const left =
-                    2 * i + 1;
-
-                const right =
-                    2 * i + 2;
-
-                if (
-                    left <
-                    this.heap.length &&
-                    this.heap[left].f <
-                    this.heap[smallest].f
-                ) {
-                    smallest = left;
-                }
-
-                if (
-                    right <
-                    this.heap.length &&
-                    this.heap[right].f <
-                    this.heap[smallest].f
-                ) {
-                    smallest = right;
-                }
-
-                if (
-                    smallest === i
-                ) {
-                    break;
-                }
-
-                [
-                    this.heap[i],
-                    this.heap[smallest]
-                ] =
-                [
-                    this.heap[smallest],
-                    this.heap[i]
-                ];
-
-                i = smallest;
-            }
-        }
-
-        return result;
+    constructor(capacity = 1024) {
+        this._f = new Int32Array(capacity);
+        this._g = new Int32Array(capacity);
+        this._key = new Float64Array(capacity);
+        this._size = 0;
+        this.poppedG = 0;
     }
 
     size() {
-        return this.heap.length;
+        return this._size;
+    }
+
+    _grow() {
+
+        const capacity = this._f.length * 2;
+
+        const f = new Int32Array(capacity);
+        const g = new Int32Array(capacity);
+        const key = new Float64Array(capacity);
+
+        f.set(this._f);
+        g.set(this._g);
+        key.set(this._key);
+
+        this._f = f;
+        this._g = g;
+        this._key = key;
+    }
+
+    push(f, g, key) {
+
+        if (this._size === this._f.length) {
+            this._grow();
+        }
+
+        const fs = this._f;
+        const gs = this._g;
+        const keys = this._key;
+
+        // Sift up with the "hole" technique: slide parents down into the hole
+        // instead of swapping pairs, halving the writes per level climbed.
+        let i = this._size++;
+
+        while (i > 0) {
+
+            const parent = (i - 1) >> 1;
+
+            if (fs[parent] <= f) {
+                break;
+            }
+
+            fs[i] = fs[parent];
+            gs[i] = gs[parent];
+            keys[i] = keys[parent];
+
+            i = parent;
+        }
+
+        fs[i] = f;
+        gs[i] = g;
+        keys[i] = key;
+    }
+
+    // Precondition: the queue is non-empty (callers guard with size() > 0).
+    pop() {
+
+        const fs = this._f;
+        const gs = this._g;
+        const keys = this._key;
+
+        const rootKey = keys[0];
+        this.poppedG = gs[0];
+
+        const n = --this._size;
+
+        if (n > 0) {
+
+            // Sift the old last element down from the root, again moving the
+            // smaller child up into the hole rather than swapping.
+            const f = fs[n];
+            const g = gs[n];
+            const key = keys[n];
+
+            const half = n >> 1;   // indices >= half are leaves
+
+            let i = 0;
+
+            while (i < half) {
+
+                let child = 2 * i + 1;
+                const right = child + 1;
+
+                if (right < n && fs[right] < fs[child]) {
+                    child = right;
+                }
+
+                if (fs[child] >= f) {
+                    break;
+                }
+
+                fs[i] = fs[child];
+                gs[i] = gs[child];
+                keys[i] = keys[child];
+
+                i = child;
+            }
+
+            fs[i] = f;
+            gs[i] = g;
+            keys[i] = key;
+        }
+
+        return rootKey;
     }
 }
 
@@ -330,25 +345,41 @@ function solveLock(
         );
     }
 
-    const open =
-        new PriorityQueue();
+    // pow7[i] is 7^i. The neighbour loop folds each successor's base-7 key
+    // together as it walks the disks, so we never build an intermediate state
+    // array per edge — the key (and heuristic) fall out of the same pass.
+    const pow7 = new Float64Array(diskCount);
+    pow7[0] = 1;
+    for (let i = 1; i < diskCount; i++) {
+        pow7[i] = pow7[i - 1] * 7;
+    }
 
-    const gScore =
-        new Map();
+    // Decode a base-7 key back into a 1..7 position array (writes into `out`).
+    function decode(key, out) {
+        for (let i = 0; i < diskCount; i++) {
+            out[i] = (key % 7) + 1;
+            key = Math.floor(key / 7);
+        }
+    }
 
-    const parent =
-        new Map();
+    // Moves are stored as a single integer rather than a { disk, direction }
+    // object: bit 0 is the direction (1 = +, 0 = -), the rest is the 0-based
+    // disk. Only the handful of moves on the final path get decoded back.
+    function encodeMove(disk, direction) {
+        return (disk << 1) | (direction === 1 ? 1 : 0);
+    }
 
-    const moveTaken =
-        new Map();
+    const open = new PriorityQueue();
+
+    const gScore = new Map();
+    const parent = new Map();
+    const moveTaken = new Map();
 
     gScore.set(startKey, 0);
+    open.push(heuristic(startState), 0, startKey);
 
-    open.push({
-        f: heuristic(startState),
-        g: 0,
-        state: startState
-    });
+    // Reused scratch buffer for the current state; decoded once per expansion.
+    const state = new Array(diskCount);
 
     let expanded = 0;
 
@@ -356,24 +387,14 @@ function solveLock(
     // gets a steady stream of updates without being flooded with messages.
     const PROGRESS_INTERVAL = 20000;
 
-    while (
-        open.size() > 0
-    ) {
+    while (open.size() > 0) {
 
-        const current =
-            open.pop();
+        const stateKey = open.pop();
+        const g = open.poppedG;
 
-        const state =
-            current.state;
-
-        const stateKey =
-            encode(state);
-
-        if (
-            current.g >
-            (gScore.get(stateKey)
-            ?? Infinity)
-        ) {
+        // Lazy deletion: a cheaper path to this state was queued afterwards, so
+        // this stale entry is dropped. Checked before decoding to save work.
+        if (g > (gScore.get(stateKey) ?? Infinity)) {
             continue;
         }
 
@@ -386,24 +407,22 @@ function solveLock(
             onProgress(expanded, open.size());
         }
 
-        if (
-            stateKey === goalKey
-        ) {
+        if (stateKey === goalKey) {
 
             const path = [];
 
             let key = stateKey;
 
-            while (
-                key !== startKey
-            ) {
+            while (key !== startKey) {
 
-                path.push(
-                    moveTaken.get(key)
-                );
+                const move = moveTaken.get(key);
 
-                key =
-                    parent.get(key);
+                path.push({
+                    disk: (move >> 1) + 1,
+                    direction: (move & 1) ? 1 : -1
+                });
+
+                key = parent.get(key);
             }
 
             path.reverse();
@@ -414,87 +433,51 @@ function solveLock(
             };
         }
 
-        for (
-            let disk = 0;
-            disk < diskCount;
-            disk++
-        ) {
+        decode(stateKey, state);
 
-            for (
-                const direction of [1, -1]
-            ) {
+        const tentativeG = g + 1;
 
-                const vec =
-                    actions[disk];
+        for (let disk = 0; disk < diskCount; disk++) {
 
-                const next =
-                    [...state];
+            const vec = actions[disk];
 
+            for (let d = 0; d < 2; d++) {
+
+                const direction = d === 0 ? 1 : -1;
+
+                // Apply the move while folding the successor's key and its
+                // heuristic distance in one pass; bail the instant a disk
+                // leaves the legal 1..7 range.
+                let nextKey = 0;
+                let dist = 0;
                 let legal = true;
 
-                for (
-                    let i = 0;
-                    i < diskCount;
-                    i++
-                ) {
+                for (let i = 0; i < diskCount; i++) {
 
-                    next[i] +=
-                        direction *
-                        vec[i];
+                    const pos = state[i] + direction * vec[i];
 
-                    if (
-                        next[i] < 1 ||
-                        next[i] > 7
-                    ) {
+                    if (pos < 1 || pos > 7) {
                         legal = false;
                         break;
                     }
+
+                    nextKey += (pos - 1) * pow7[i];
+                    dist += pos < 4 ? 4 - pos : pos - 4;
                 }
 
                 if (!legal) {
                     continue;
                 }
 
-                const nextKey =
-                    encode(next);
+                if (tentativeG < (gScore.get(nextKey) ?? Infinity)) {
 
-                const tentativeG =
-                    current.g + 1;
+                    gScore.set(nextKey, tentativeG);
+                    parent.set(nextKey, stateKey);
+                    moveTaken.set(nextKey, encodeMove(disk, direction));
 
-                if (
-                    tentativeG <
-                    (gScore.get(nextKey)
-                    ?? Infinity)
-                ) {
+                    const h = Math.ceil(dist / maxMoveStrength);
 
-                    gScore.set(
-                        nextKey,
-                        tentativeG
-                    );
-
-                    parent.set(
-                        nextKey,
-                        stateKey
-                    );
-
-                    moveTaken.set(
-                        nextKey,
-                        {
-                            disk:
-                                disk + 1,
-                            direction
-                        }
-                    );
-
-                    open.push({
-                        f:
-                            tentativeG +
-                            heuristic(next),
-                        g:
-                            tentativeG,
-                        state:
-                            next
-                    });
+                    open.push(tentativeG + h, tentativeG, nextKey);
                 }
             }
         }
