@@ -21,7 +21,7 @@ function read(name) {
     return fs.readFileSync(path.join(root, name), "utf8");
 }
 
-const html = read("lock-solver.html");
+const html = read("index.html");
 const css = read("styles.css");
 const solver = read("solver.js");
 
@@ -56,7 +56,7 @@ bundle = bundle.replace(
 if (bundle.includes('href="styles.css"') || bundle.includes('src="app.js"')) {
     throw new Error(
         "Build failed: an external asset reference was not replaced. " +
-        "Did the markup in lock-solver.html change?"
+        "Did the markup in index.html change?"
     );
 }
 

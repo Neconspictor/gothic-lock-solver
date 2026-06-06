@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Lock Solver</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<h1>Lock Solver</h1>
+
+<p>
+This tool solves the sliding-plate locks found in the
+<strong>Gothic remake</strong>, where each disk is a plate you slide
+left or right (A/D) and moving one plate can drag others with it. Enter
+the lock's current disk positions and how the disks are coupled, and it
+computes the shortest sequence of moves that lines them up and opens it.
+</p>
+
+<p>
+Paste your lock definition below.
+Lines starting with <code>#</code> or <code>//</code> are treated as comments.
+</p>
+
+<textarea id="input">
+# Example
+
+# Disk positions, written as "<disk>:<position>".
+# Each position is 1-7. The puzzle is solved when every disk reads 4.
+# You can add as many disks as you like - just keep numbering them.
+# Warning: each extra disk or coupling enlarges the search space, so
+# solving time and memory grow quickly with bigger locks.
+# Not tested in depth, but up to 10 disks should be fine.
+1:4
+2:4
+3:7
+4:7
+5:7
+
+# Couplings, written as "<disk> -> <linked><+/->, <linked><+/->, ...".
+# Turning a disk one step forward (A) also drags the listed disks along:
+#   <disk>+  the linked disk moves one step forward  (same way as A)
+#   <disk>-  the linked disk moves one step backward (the way D turns)
+# A disk always advances itself, so that self-move is not written here -
+# only the side effects on other disks are listed.
+# Turning the same disk backward (D) applies every coupling in reverse.
+#
+# Example: "1 -> 2-,3-,5-" means turning disk 1 forward also moves
+# disks 2, 3 and 5 one step backward each.
+1 -> 2-,3-,5-
+2 -> 1-
+3 -> 2-
+4 -> 1+,2+,3+
+5 -> 2-,3+
+</textarea>
+
+<br>
+
+<button id="solveButton">Solve</button>
+<button id="cancelButton" disabled>Cancel</button>
+
+<div id="progress"></div>
+<div id="progressBar"></div>
+
+<div id="output"></div>
+
+<script src="app.js"></script>
+
+</body>
+</html>
