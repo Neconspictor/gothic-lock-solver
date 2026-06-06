@@ -169,6 +169,15 @@ class PriorityQueue {
         return this._size;
     }
 
+    // The smallest priority currently in the heap, or Infinity when empty. The
+    // bidirectional search reads this as the minimum-f lower bound of a frontier
+    // for its termination test. A stale entry (one a cheaper path superseded)
+    // can sit at the root, but its f only ever over- or under-states the live
+    // minimum in the safe direction, so this stays a valid lower bound.
+    peekF() {
+        return this._size > 0 ? this._f[0] : Infinity;
+    }
+
     _grow() {
 
         const capacity = this._f.length * 2;
@@ -332,12 +341,17 @@ function solveLock(
             );
     }
 
-    function heuristic(state) {
+    // Heuristic toward an arbitrary target state: the total positional distance
+    // divided by the strongest single move is an admissible (and, since every
+    // edge changes that distance by at most maxMoveStrength, consistent) lower
+    // bound on the moves still needed. The forward search aims at the goal, the
+    // backward search aims at the start, so the target differs per direction.
+    function heuristic(state, target) {
 
         let d = 0;
 
-        for (const x of state) {
-            d += Math.abs(x - 4);
+        for (let i = 0; i < state.length; i++) {
+            d += Math.abs(state[i] - target[i]);
         }
 
         return Math.ceil(
@@ -369,14 +383,37 @@ function solveLock(
         return (disk << 1) | (direction === 1 ? 1 : 0);
     }
 
-    const open = new PriorityQueue();
+    // Bidirectional A*: search outward from the start toward the goal and,
+    // simultaneously, backward from the goal toward the start, expanding
+    // whichever frontier is currently smaller. Because the move set is closed
+    // under negation (every disk offers both its + and - vector), the state
+    // graph is undirected, so the backward search reuses the exact same
+    // neighbour expansion — only its heuristic target differs. Meeting in the
+    // middle turns an O(b^d) search into roughly O(b^(d/2)).
+    //
+    // Everything is kept in length-2 arrays indexed by direction:
+    //   index 0 = forward  (target = goal),  index 1 = backward (target = start)
+    const FWD = 0;
+    const BWD = 1;
 
-    const gScore = new Map();
-    const parent = new Map();
-    const moveTaken = new Map();
+    const target = [goal, startState];
 
-    gScore.set(startKey, 0);
-    open.push(heuristic(startState), 0, startKey);
+    const open = [new PriorityQueue(), new PriorityQueue()];
+    const gScore = [new Map(), new Map()];
+    const parent = [new Map(), new Map()];
+    const moveTaken = [new Map(), new Map()];
+
+    gScore[FWD].set(startKey, 0);
+    open[FWD].push(heuristic(startState, goal), 0, startKey);
+
+    gScore[BWD].set(goalKey, 0);
+    open[BWD].push(heuristic(goal, startState), 0, goalKey);
+
+    // Best meeting found so far: M is its total path length, meetKey the node
+    // where the two searches join. M doubles as the optimal-cost upper bound
+    // that drives termination.
+    let M = Infinity;
+    let meetKey = -1;
 
     // Reused scratch buffer for the current state; decoded once per expansion.
     const state = new Array(diskCount);
@@ -387,14 +424,38 @@ function solveLock(
     // gets a steady stream of updates without being flooded with messages.
     const PROGRESS_INTERVAL = 20000;
 
-    while (open.size() > 0) {
+    while (open[FWD].size() > 0 && open[BWD].size() > 0) {
 
-        const stateKey = open.pop();
-        const g = open.poppedG;
+        // Termination: each frontier's minimum f is a lower bound on the length
+        // of any solution still routed through that side. Once either bound
+        // reaches the best meeting cost M, no shorter path can remain, so the
+        // M found so far is optimal. (While M is Infinity this never fires.)
+        if (open[FWD].peekF() >= M || open[BWD].peekF() >= M) {
+            break;
+        }
+
+        // Expand the smaller frontier; balancing the two is what realises the
+        // b^(d/2) win rather than letting one side blow up to b^d.
+        const dir =
+            open[FWD].size() <= open[BWD].size()
+            ? FWD
+            : BWD;
+
+        const other = dir ^ 1;
+
+        const thisOpen = open[dir];
+        const thisG = gScore[dir];
+        const thisParent = parent[dir];
+        const thisMove = moveTaken[dir];
+        const otherG = gScore[other];
+        const tgt = target[dir];
+
+        const stateKey = thisOpen.pop();
+        const g = thisOpen.poppedG;
 
         // Lazy deletion: a cheaper path to this state was queued afterwards, so
         // this stale entry is dropped. Checked before decoding to save work.
-        if (g > (gScore.get(stateKey) ?? Infinity)) {
+        if (g > (thisG.get(stateKey) ?? Infinity)) {
             continue;
         }
 
@@ -404,33 +465,10 @@ function solveLock(
             onProgress &&
             expanded % PROGRESS_INTERVAL === 0
         ) {
-            onProgress(expanded, open.size());
-        }
-
-        if (stateKey === goalKey) {
-
-            const path = [];
-
-            let key = stateKey;
-
-            while (key !== startKey) {
-
-                const move = moveTaken.get(key);
-
-                path.push({
-                    disk: (move >> 1) + 1,
-                    direction: (move & 1) ? 1 : -1
-                });
-
-                key = parent.get(key);
-            }
-
-            path.reverse();
-
-            return {
-                moves: path,
-                expanded
-            };
+            onProgress(
+                expanded,
+                open[FWD].size() + open[BWD].size()
+            );
         }
 
         decode(stateKey, state);
@@ -462,28 +500,84 @@ function solveLock(
                     }
 
                     nextKey += (pos - 1) * pow7[i];
-                    dist += pos < 4 ? 4 - pos : pos - 4;
+                    dist += Math.abs(pos - tgt[i]);
                 }
 
                 if (!legal) {
                     continue;
                 }
 
-                if (tentativeG < (gScore.get(nextKey) ?? Infinity)) {
+                if (tentativeG < (thisG.get(nextKey) ?? Infinity)) {
 
-                    gScore.set(nextKey, tentativeG);
-                    parent.set(nextKey, stateKey);
-                    moveTaken.set(nextKey, encodeMove(disk, direction));
+                    thisG.set(nextKey, tentativeG);
+                    thisParent.set(nextKey, stateKey);
+                    thisMove.set(nextKey, encodeMove(disk, direction));
 
                     const h = Math.ceil(dist / maxMoveStrength);
 
-                    open.push(tentativeG + h, tentativeG, nextKey);
+                    thisOpen.push(tentativeG + h, tentativeG, nextKey);
+
+                    // If the opposite search has already reached this node, the
+                    // two halves form a complete start->goal path; keep the best.
+                    const otherCost = otherG.get(nextKey);
+
+                    if (
+                        otherCost !== undefined &&
+                        tentativeG + otherCost < M
+                    ) {
+                        M = tentativeG + otherCost;
+                        meetKey = nextKey;
+                    }
                 }
             }
         }
     }
 
-    return null;
+    if (meetKey === -1) {
+        return null;
+    }
+
+    // Reconstruct start -> meetKey from the forward search's parent links.
+    const path = [];
+
+    let key = meetKey;
+
+    while (key !== startKey) {
+
+        const move = moveTaken[FWD].get(key);
+
+        path.push({
+            disk: (move >> 1) + 1,
+            direction: (move & 1) ? 1 : -1
+        });
+
+        key = parent[FWD].get(key);
+    }
+
+    path.reverse();
+
+    // Append meetKey -> goal from the backward search. Each backward link
+    // stored the move applied *toward the start* to reach the child; traversing
+    // it in the goal-ward direction means walking the same undirected edge the
+    // other way, so the recorded direction is negated.
+    key = meetKey;
+
+    while (key !== goalKey) {
+
+        const move = moveTaken[BWD].get(key);
+
+        path.push({
+            disk: (move >> 1) + 1,
+            direction: (move & 1) ? -1 : 1
+        });
+
+        key = parent[BWD].get(key);
+    }
+
+    return {
+        moves: path,
+        expanded
+    };
 }
 
 // Export for environments that have a module system (e.g. a test runner),
